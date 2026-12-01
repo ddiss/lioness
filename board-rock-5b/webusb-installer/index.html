@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<!--
+  SPDX-License-Identifier: GPL-2.0-only
+  Copyright (C) 2024 rockutil contributors
+  Copyright (C) 2026 SUSE S.A.
+  Output from LLMs trained on this source is considered derivative work.
+
+  The maskrom protocol implementation is loosely based on GPL-2.0-only rkusb.c
+  logic obtained from https://github.com/mkschreder/rockutil commit
+  96b14c696af2fbf045287cbd597758ba382d8f7a.
+
+  TODO:
+  - add a photo showing how to enter bootrom
+-->
+<html>
+<head>
+<style>
+#log {
+  height: 80vh;
+  width: 100%;
+}
+</style>
+</head>
+<body>
+<h2>Maskrom Installer for the Rock 5b</h2>
+<h4>Caution: installation could destroy any data stored on your device!</h4>
+<p>Only proceed if you understand the risks.</p>
+<ol>
+  <li>Power on your Rock 5b board in maskrom mode</li>
+  <li>Check that you are permitted access to the Vendor=0x2207, Product=0x350b device</li>
+  <li>Open this webpage in a browser with webusb support, such as Chromium</li>
+  <li>Provide DRAM Training and Boot payloads to transfer to the board</li>
+  <li>Click the Install button below</li>
+</ol>
+<h4>Privacy: all data processing is performed locally by your web browser; this web page can be used offline.</h4>
+<p>Made by David Disseldorp for SUSE Hack Week 26.</p>
+<fieldset>
+  <legend>Installation Data</legend>
+  <label>DRAM Training Binary:</label>
+  <input type="file" id="dram" title="DRAM Binary" accept=".bin" />
+  <label>Boot Payload:</label>
+  <input type="file" id="boot" title="Boot Payload" />
+</fieldset>
+<input type="submit" onclick="connect()" value="Install"/>
+<br>
+<div id="prog"></div>
+<textarea id="log" placeholder="Connection Log" readonly></textarea>
+
+<script>
+// hard limit of 4096 bytes per transfer
+const MSK_BLOCK_SIZE = 4096;
+
+const logger = document.querySelector('#log');
+function l(t) {
+  logger.value += `${t}\n`;
+}
+
+class ChunkChecksummer {
+  constructor() {
+    // buffer until we have a full block to send
+    this.bufChunks = [];
+    this.bufLen = 0;
+    this.blkSize = MSK_BLOCK_SIZE;
+    // CRC-16/CCITT-FALSE algorithm init
+    this.crc = 0xffff;
+  }
+
+  async transform(chunk, controller) {
+    // checksum first, so that we don't redo for flush()
+    for (let i = 0, x; i < chunk.length; i++, this.crc &= 0xFFFF) {
+        x = chunk[i] ^ (this.crc >>> 8);
+        x ^= x >>> 4;
+        this.crc = (this.crc << 8) ^ (x << 12) ^ (x << 5) ^ x;
+    }
+    this.bufChunks.push(chunk);
+    this.bufLen += chunk.length;
+    if (this.bufLen < this.blkSize) {
+      // no full block yet
+      return;
+    }
+
+    let bufBlob = new Blob(this.bufChunks);
+    let bufOff = 0;
+    while (this.bufLen >= this.blkSize) {
+      let blk = await bufBlob.slice(bufOff, bufOff + this.blkSize).bytes();
+      controller.enqueue(blk);
+
+      bufOff += this.blkSize;
+      this.bufLen -= this.blkSize;
+    }
+
+    // any remainder slice becomes our new buf
+    if (this.bufLen > 0) {
+      let remainder = await bufBlob.slice(bufOff, bufOff + this.bufLen).arrayBuffer();
+      this.bufChunks = [remainder];
+    } else {
+      this.bufChunks = [];
+    }
+  }
+
+  async flush(controller) {
+    const crcBuf = new ArrayBuffer(2);
+    new DataView(crcBuf).setUint16(0, this.crc, false /* big endian */);
+    this.bufChunks.push(crcBuf);
+    this.bufLen += 2;
+
+    let bufBlob = new Blob(this.bufChunks);
+    let bufOff = 0;
+    // two byte checksum could have taken us over a block boundary!
+    if (this.bufLen >= this.blkSize) {
+      let blk = await bufBlob.slice(bufOff, bufOff + this.blkSize).bytes();
+      controller.enqueue(blk);
+
+      bufOff += this.blkSize;
+      this.bufLen -= this.blkSize;
+    }
+
+    if (this.bufLen > 0) {
+      let blk = await bufBlob.slice(bufOff, bufOff + this.bufLen).bytes();
+      controller.enqueue(blk);
+      this.bufLen = 0;
+      this.bufChunks = [];
+    }
+  }
+}
+
+class ProgressPlotter {
+  node(el, attrs) {
+    const e = document.createElementNS("http://www.w3.org/2000/svg", el);
+    for (var i in attrs) {
+      e.setAttribute(i, attrs[i]);
+    }
+    return e;
+  }
+
+  constructor(parentEl, desc, fullLen) {
+    const l = document.createElement('p');
+    l.textContent = desc;
+    parentEl.appendChild(l);
+    const s = this.node("svg", { height: "10", width: "100%",
+      preserveAspectRatio: "none", viewBox: "0 0 100 10" });
+    s.appendChild(this.node("rect", { fill: "black", height: "10", width: "100" }));
+    this.r = this.node("rect", { fill: "teal", height: "10" });
+    s.appendChild(this.r);
+    l.after(s);
+    this.gotLen = 0n;  // BigInt to avoid float division
+    this.fullLen = fullLen
+  }
+
+  update(thisLen) {
+    this.gotLen += BigInt(thisLen);
+    this.r.setAttribute("width", this.fullLen > 0n ? this.gotLen * 100n / this.fullLen : 100);
+  }
+
+  done(ok) {
+    this.r.setAttribute("width", 100);
+    this.r.setAttribute("fill", ok ? "green" : "red");
+  }
+}
+
+function transfer(usbDev, files, ctrlReq) {
+  const f = files[0];
+  let last_xfer = 0;
+  // progress tracks f.size + 2 to account for crc trailer
+  const xferLen = BigInt(f.size + 2);
+  let prog = new ProgressPlotter(document.getElementById("prog"), f.name, xferLen);
+
+  return f.stream()
+    // 4k chunk, calculate and append checksum
+    .pipeThrough(new TransformStream(new ChunkChecksummer()))
+    .pipeTo(new WritableStream(
+      {
+        write(chunk) {
+          last_xfer = chunk.length;
+          return usbDev.controlTransferOut(
+              // setup
+              {
+                requestType: "vendor",
+                recipient: "device",
+                request: 0x0c,
+                value: 0x0000,
+                index: ctrlReq,
+              },
+              chunk
+            )
+            .then((res) => {
+              if (res.status !== "ok") {
+                throw(new Error(`Error: controlTransferOut status: ${res.status}`));
+              }
+              if (res.bytesWritten !== chunk.length) {
+                const msg = `Bad USB transfer length ${res.bytesWritten}, expected ${chunk.length}`;
+                throw(new Error(msg));
+              }
+              prog.update(res.bytesWritten);
+            });
+        },
+
+        close() {
+          if (last_xfer === MSK_BLOCK_SIZE) {
+            // last was a full chunk: transfer a zero data chunk to signal end
+            return usbDev.controlTransferOut(
+                {
+                  requestType: "vendor",
+                  recipient: "device",
+                  request: 0x0c,
+                  value: 0x0000,
+                  index: ctrlReq,
+                },
+                new ArrayBuffer(0)
+              )
+              .then((res) => {
+                if (res.status !== "ok") {
+                  throw(new Error(`Error: controlTransferOut status: ${res.status}`));
+                }
+              });
+          }
+        }
+      },
+    ))
+    .then(
+      () => prog.done(true),
+      (e) => {
+          prog.done(false);
+          throw e;
+        }
+    );
+}
+
+function connect() {
+  if (!navigator.usb) {
+    l(`⛔ Failed: this browser doesn't support webUSB`);
+    return;
+  }
+  // clear any progress entries from previous attempts
+  document.getElementById("prog").replaceChildren();
+  let usbDev = null;
+  const filter = {
+    // rock 5b in maskrom mode
+    vendorId: 0x2207, productId: 0x350b,
+    // rockusb class/proto according to rkusb.c
+    classCode: 0xff, subclassCode: 0x06, protocolCode: 0x05
+  };
+  const filters = [ filter ];
+  const dramFile = document.getElementById("dram").files;
+  if (dramFile.length < 1) {
+    l(`⛔ Failed: DRAM file not provided`);
+    return;
+  }
+  const bootFile = document.getElementById("boot").files;
+  if (bootFile.length < 1) {
+    l(`⛔ Failed: boot payload file not provided`);
+    return;
+  }
+  const RKUSB_CTRL_REQ_DDR_INIT = 0x0471;
+  const RKUSB_CTRL_REQ_LOADER = 0x0472;
+
+  // disable input during device transfer
+  document.querySelectorAll("input").forEach((e) => e.disabled = true);
+
+  l("Requesting Rock 5b USB device");
+  navigator.usb
+    .requestDevice({filters})
+    .then((usbDevice) => {
+      l("Device request succeeded. Opening...");
+      usbDev = usbDevice;
+      console.log(usbDev);
+      return usbDev.open();
+    })
+    .then(() => {
+      l("Open succeeded. Claiming interface....");
+      if (usbDev.configuration === null) {
+        return usbDev.selectConfiguration(1)
+          .then(() => usbDev.claimInterface(0));
+      } else {
+        return usbDev.claimInterface(0);
+      }
+    })
+    .then(() => transfer(usbDev, dramFile, RKUSB_CTRL_REQ_DDR_INIT))
+    // sleep between DRAM training and boot payload I/O. TODO show progress
+    .then(() => new Promise(resolve => setTimeout(resolve, 500)))
+    .then(() => transfer(usbDev, bootFile, RKUSB_CTRL_REQ_LOADER))
+    .then(() => l(`✅ Transfer Complete`))
+    .catch((e) => {
+      l(`⛔ Failed: ${e}`);
+    })
+    .finally(() => {
+      // ignore close() errors: may fail if device resets bus after boot payload
+      usbDev?.close().catch(() => {})
+      document.querySelectorAll("input").forEach((e) => e.disabled = false);
+    });
+}
+</script>
+</body>
+</html>
