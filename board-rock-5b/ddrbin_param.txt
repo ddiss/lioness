@@ -1,0 +1,6 @@
+/* downclock memory */
+start
+lp4_freq=1066
+lp4x_freq=1066
+lp5_freq=1066
+end
