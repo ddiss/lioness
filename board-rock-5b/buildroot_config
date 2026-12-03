@@ -1,5 +1,6 @@
 BR2_aarch64=y
-BR2_cortex_a76_a55=y
+# P-cores disabled, so no BR2_cortex_a76_a55
+BR2_cortex_a55=y
 # FIXME: verify all sources!
 # BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
 BR2_TARGET_GENERIC_HOSTNAME="rock5b"
