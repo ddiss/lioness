@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+#include "rockchip/rk3588-rock-5b.dts"
+
+/* leave only A55 cores active */
+&cpu_b0 { status = "disabled"; };
+&cpu_b1 { status = "disabled"; };
+&cpu_b2 { status = "disabled"; };
+&cpu_b3 { status = "disabled"; };
+
+/* disable GPU and Display/HDMI engines */
+&gpu { status = "disabled"; };
+&hdmi0 { status = "disabled"; };
+&hdmi1 { status = "disabled"; };
+&hdptxphy0 { status = "disabled"; };
+&hdptxphy1 { status = "disabled"; };
+&vop { status = "disabled"; };
+&vop_mmu { status = "disabled"; };
+&display_subsystem { status = "disabled"; };
+
+/* disable 2.5GbE Ethernet? debug use atm
+&pcie2x1l1 { status = "disabled"; };
+*/
+/* disable Wi-Fi PCIe controller */
+&pcie2x1l2 { status = "disabled"; };
+
+/* disable unused USB-A Host Controllers & PHYs */
+/* TODO: keep one available for backup, if power available */
+&usb_host0_ehci { status = "disabled"; };
+&usb_host0_ohci { status = "disabled"; };
+&usb_host1_ehci { status = "disabled"; };
+&usb_host1_ohci { status = "disabled"; };
+&usb_host1_xhci { status = "disabled"; };
+
+/* disable Audio (I2S) & Analog Audio Codec */
+&i2s0_8ch { status = "disabled"; };
+&i2s1_8ch { status = "disabled"; };
+&es8316 { status = "disabled"; };
+
+/* limit NVMe (pcie3x4) to PCIe Gen2 x1 */
+&pcie3x4 {
+	max-link-speed = <2>;
+	num-lanes = <1>;
+};
+
+/* force USB-C Peripheral mode */
+&usb_host0_xhci {
+	dr_mode = "peripheral";
+	/delete-property/ usb-role-switch;
+};
