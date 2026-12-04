@@ -1,0 +1,8 @@
+config BR2_PACKAGE_MASKED_RELO
+	bool "masked-relo"
+	help
+	  masked-relo allows a full OS payload to be transferred and
+	  booted immediately from Rockchip maskrom USB device mode. As opposed
+	  to using a second stage USB loader, the masked-relo stub copies the
+	  payload suffix to a known address for immediate execution from
+	  u-boot-spl.
