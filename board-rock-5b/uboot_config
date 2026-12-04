@@ -32,12 +32,15 @@ CONFIG_SPL_MAX_SIZE=0x40000
 CONFIG_SPL_SPI_LOAD=y
 CONFIG_SYS_SPI_U_BOOT_OFFS=0x60000
 CONFIG_SPL_ATF=y
+CONFIG_CMD_DFU=y
+CONFIG_CMD_LED=y
 CONFIG_CMD_TCPM=y
 CONFIG_CMD_GPIO=y
 CONFIG_CMD_GPT=y
 CONFIG_CMD_I2C=y
-# CONFIG_CMD_SETEXPR is not set
+CONFIG_CMD_MEMORY=y
 CONFIG_CMD_REGULATOR=y
+# CONFIG_CMD_SETEXPR is not set
 CONFIG_CMD_SF=y
 CONFIG_CMD_UNZIP=y
 # CONFIG_SPL_DOS_PARTITION is not set
@@ -70,4 +73,18 @@ CONFIG_ERRNO_STR=y
 CONFIG_AUTOBOOT=y
 CONFIG_BOOTDELAY=0
 CONFIG_USE_BOOTCOMMAND=y
-CONFIG_BOOTCOMMAND="sf probe && sf read ${kernel_comp_addr_r} 0x320000 0xc00000 && sf read ${fdt_addr_r} 0xf20000 0x20000 && unzip ${kernel_comp_addr_r} ${kernel_addr_r} && booti ${kernel_addr_r} - ${fdt_addr_r}"
+# boot from SPI Flash if successful read + gunzip (with checksum), otherwise start DFU.
+# DFU can read/write 16M to spi_flash or (pre-zeroed for safety) ram_flash.
+# mw.q length units are 64-bits/8-bytes
+CONFIG_BOOTCOMMAND="(sf probe && sf read ${kernel_comp_addr_r} 0x320000 0xc00000 && sf read ${fdt_addr_r} 0xf20000 0x20000 && unzip ${kernel_comp_addr_r} ${kernel_addr_r} && booti ${kernel_addr_r} - ${fdt_addr_r}) || (led blue:status on; mw.q 0x20000000 0 0x200000 && setenv dfu_alt_info 'sf 5:0=spi_flash raw 0x0 0x1000000&ram 0=ram_flash ram 0x20000000 0x1000000' && dfu 0 && ((unzip 0x20320000 ${kernel_addr_r} && booti ${kernel_addr_r} - 0x20f20000) || reset))"
+
+CONFIG_USB_GADGET=y
+CONFIG_USB_GADGET_DOWNLOAD=y
+# match maskrom vendor/product for DFU so that webusb can smoothly reconnect
+CONFIG_USB_GADGET_VENDOR_NUM=0x2207
+CONFIG_USB_GADGET_PRODUCT_NUM=0x350b
+CONFIG_USB_DWC3=y
+CONFIG_USB_DWC3_GADGET=y
+CONFIG_USB_DWC3_GENERIC=y
+CONFIG_DFU_SF=y
+CONFIG_DFU_RAM=y
