@@ -6,3 +6,19 @@ config BR2_PACKAGE_LIONESS
 	  Lioness provides user-unlock functionality for a (dm-crypt)
 	  encrypted storage area, subsequently exposed as a USB
 	  mass-storage device.
+
+if BR2_PACKAGE_LIONESS
+
+config BR2_PACKAGE_LIONESS_STATUS_LED_PATH
+	string "sysfs path for the status LED"
+	help
+	  Lioness flashes the status LED while awaiting a dm-crypt
+	  unlock key, using this optional sysfs LED path.
+
+config BR2_PACKAGE_LIONESS_MUSB_UDC
+	string "USB gadget device controller name"
+	help
+	  USB gadget functions are configured for this USB Device
+	  Controller. The build will fail without this setting.
+
+endif

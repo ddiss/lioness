@@ -16,17 +16,11 @@ use std::path::PathBuf;
 use std::str;
 
 use fatfs::{FileSystem, FsOptions};
-//
-// TODO these build env vars should become mandatory for each board
-pub const STATUS_LED_PATH: &'static str = match option_env!("STATUS_LED_PATH") {
-    Some(v) => v,
-    None => "/sys/class/leds/nanopi:blue:status",
-};
 
-pub const MUSB_UDC: &'static str = match option_env!("MUSB_UDC") {
-    Some(v) => v,
-    None => "musb-hdrc.1.auto",
-};
+// LED path is optional; no lights if None
+pub const STATUS_LED_PATH: Option<&'static str> = option_env!("STATUS_LED_PATH");
+// MUSB_UDC is required. We could discover/pick one at runtime in future.
+pub const MUSB_UDC: &'static str = env!("MUSB_UDC");
 
 const BTRFS_SUBVOL_INO: u64 = 256;
 
@@ -787,7 +781,9 @@ fn main() -> io::Result<()> {
     init_fs(&fatfs_path, &kcli.uuid_to_salt, &kcli.user_size, kcli.firstboot)?;
     let mut lun = 0;
     let cfs_usb_lun = init_musb(&fatfs_path, &configfs, lun)?;
-    let _ = fs::write(PathBuf::from(STATUS_LED_PATH).join("trigger"), b"heartbeat");
+    if let Some(p) = STATUS_LED_PATH {
+        let _ = fs::write(PathBuf::from(p).join("trigger"), b"heartbeat");
+    }
 
     let mut f = match File::open(&fatfs_path) {
         Ok(f) => f,
@@ -850,7 +846,9 @@ fn main() -> io::Result<()> {
     }
     let validated_conf = validated_conf.unwrap();
 
-    let _ = fs::write(PathBuf::from(STATUS_LED_PATH).join("trigger"), b"none");
+    if let Some(p) = STATUS_LED_PATH {
+        let _ = fs::write(PathBuf::from(p).join("trigger"), b"none");
+    }
 
     // Unlink the fatfs backing file after processing to free up memory. It may
     // still be locally mounted for testing.
