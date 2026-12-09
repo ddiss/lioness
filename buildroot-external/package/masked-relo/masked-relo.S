@@ -14,6 +14,8 @@
  * SPL_BYTES must be a multiple of 4K.
  */
 _start:
+/* use non-global label for addr */
+stub_start:
 	/* determine the PC-relative source addr for flash.img */
 	adr	x0, spl_start
 	add	x0, x0, #SPL_BYTES
@@ -29,7 +31,7 @@ copy_loop:
 
 	/* init source, dest and length for SPL copy */
 	adr	x0, spl_start
-	adr	x1, _start
+	adr	x1, stub_start
 	mov	x2, #SPL_BYTES
 	b spl_copy_loop
 
@@ -49,7 +51,7 @@ spl_copy_loop:
 	dsb	sy
 	isb
 	/* jump to u-boot-spl.bin copy */
-	b	_start
+	b	stub_start
 
 /* pad to 64-bytes */
 .balign 64
